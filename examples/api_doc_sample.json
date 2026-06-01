@@ -1,0 +1,144 @@
+{
+  "info": {
+    "title": "User Management API",
+    "version": "1.0.0",
+    "description": "用户管理系统的 RESTful API，支持用户的增删改查操作"
+  },
+  "basePath": "https://jsonplaceholder.typicode.com",
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/users",
+      "description": "获取全部用户列表",
+      "parameters": [],
+      "response_example": [
+        {
+          "id": 1,
+          "name": "Leanne Graham",
+          "username": "Bret",
+          "email": "Sincere@april.biz",
+          "phone": "1-770-736-8031",
+          "website": "hildegard.org"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/users/{id}",
+      "description": "根据用户ID获取单个用户信息",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "type": "integer",
+          "required": true,
+          "description": "用户ID"
+        }
+      ],
+      "response_example": {
+        "id": 1,
+        "name": "Leanne Graham",
+        "username": "Bret",
+        "email": "Sincere@april.biz",
+        "phone": "1-770-736-8031",
+        "website": "hildegard.org",
+        "company": {
+          "name": "Romaguera-Crona"
+        },
+        "address": {
+          "street": "Kulas Light",
+          "city": "Gwenborough"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/users",
+      "description": "创建新用户",
+      "parameters": [
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "description": "用户姓名"
+        },
+        {
+          "name": "username",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "description": "用户名"
+        },
+        {
+          "name": "email",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "description": "邮箱地址"
+        },
+        {
+          "name": "phone",
+          "in": "body",
+          "type": "string",
+          "required": false,
+          "description": "电话号码"
+        }
+      ],
+      "response_example": {
+        "id": 11,
+        "name": "New User",
+        "username": "newuser",
+        "email": "new@example.com"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/users/{id}",
+      "description": "更新用户信息（全量替换）",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "type": "integer",
+          "required": true,
+          "description": "用户ID"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "description": "用户姓名"
+        },
+        {
+          "name": "email",
+          "in": "body",
+          "type": "string",
+          "required": true,
+          "description": "邮箱地址"
+        }
+      ],
+      "response_example": {
+        "id": 1,
+        "name": "Updated Name",
+        "email": "updated@example.com"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/users/{id}",
+      "description": "删除指定用户",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "type": "integer",
+          "required": true,
+          "description": "用户ID"
+        }
+      ],
+      "response_example": {}
+    }
+  ]
+}

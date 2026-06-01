@@ -1,0 +1,16 @@
+FAILED tests/test_users/test_user_crud.py::TestCreateUser::test_create_user - AssertionError: assert 400 == 201
+
+tests/test_users/test_user_crud.py:89: AssertionError
+
+    def test_create_user(api):
+        """TC-009: 创建新用户，验证返回 201 及数据正确"""
+        payload = {
+            "name": "Test User",
+            "username": "testuser"
+        }
+        response = api.post("/users", json=payload)
+>       assert response.status_code == 201
+E       assert 400 == 201
+E        +  where 400 = <Response [400]>.status_code
+
+tests/test_users/test_user_crud.py:95: AssertionError
