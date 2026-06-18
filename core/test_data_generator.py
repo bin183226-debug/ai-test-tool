@@ -5,12 +5,14 @@
 
 import json
 import os
+import re
 from datetime import datetime
 from typing import Optional, List
 from rich.console import Console
 from rich.table import Table
 
 from core.llm_client import LLMClient
+from core.schemas import TestDataResult
 from prompts.test_data_prompt import SYSTEM_PROMPT, build_test_data_prompt
 
 console = Console()
@@ -82,15 +84,19 @@ class TestDataGenerator:
 
     @staticmethod
     def _parse_response(raw_response: str) -> dict:
-        """解析 LLM 返回的 JSON"""
+        """解析 LLM 返回的 JSON，并通过 Pydantic 校验结构"""
         try:
-            return json.loads(raw_response)
+            raw_dict = json.loads(raw_response)
         except json.JSONDecodeError:
-            import re
             json_match = re.search(r'\{[\s\S]*\}', raw_response)
             if json_match:
-                return json.loads(json_match.group())
-            raise ValueError(f"Failed to parse response:\n{raw_response[:500]}")
+                raw_dict = json.loads(json_match.group())
+            else:
+                raise ValueError(f"Failed to parse response:\n{raw_response[:500]}")
+
+        # Pydantic 校验
+        validated = TestDataResult.model_validate(raw_dict)
+        return validated.model_dump()
 
     @staticmethod
     def _display_data_sets(result: dict):

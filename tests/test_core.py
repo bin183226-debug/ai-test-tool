@@ -218,3 +218,89 @@ class TestSwaggerParser:
         result = SwaggerParser.parse_dict(swagger)
         assert "GET /users" in result
         assert "Test API" in result
+
+
+# ============================================================
+#  Pydantic Schema 校验测试
+# ============================================================
+
+class TestPydanticSchemas:
+    """Pydantic 数据模型校验测试"""
+
+    def test_valid_test_cases_result(self):
+        """合法的测试用例数据通过校验"""
+        from core.schemas import TestCasesResult
+        data = {
+            "test_cases": [
+                {
+                    "id": "TC-001",
+                    "name": "测试用例",
+                    "priority": "P0",
+                    "method": "GET",
+                    "endpoint": "/users",
+                    "expected_status": 200,
+                    "test_code": "def test_xxx(): pass"
+                }
+            ],
+            "summary": {"total": 1}
+        }
+        result = TestCasesResult.model_validate(data)
+        assert len(result.test_cases) == 1
+        assert result.test_cases[0].id == "TC-001"
+
+    def test_invalid_test_cases_missing_required(self):
+        """缺少必填字段时 Pydantic 报错"""
+        from core.schemas import TestCasesResult
+        from pydantic import ValidationError
+        data = {
+            "test_cases": [
+                {"name": "缺少id和method"}  # 缺少 id, method, endpoint 等必填字段
+            ],
+            "summary": {"total": 1}
+        }
+        with pytest.raises(ValidationError):
+            TestCasesResult.model_validate(data)
+
+    def test_valid_test_data_result(self):
+        """合法的测试数据通过校验"""
+        from core.schemas import TestDataResult
+        data = {
+            "test_data_sets": {
+                "name": {
+                    "valid": ["张三"],
+                    "boundary": [""],
+                    "invalid": [None]
+                }
+            },
+            "data_combinations": [
+                {"name": "张三", "scenario": "happy_path"}
+            ]
+        }
+        result = TestDataResult.model_validate(data)
+        assert "name" in result.test_data_sets
+        assert result.test_data_sets["name"].valid == ["张三"]
+
+    def test_valid_defect_analysis_result(self):
+        """合法的缺陷分析数据通过校验"""
+        from core.schemas import DefectAnalysisResult
+        data = {
+            "defect_analysis": {
+                "root_cause": "缺少必填字段",
+                "fix_suggestions": ["添加字段"]
+            }
+        }
+        result = DefectAnalysisResult.model_validate(data)
+        assert result.defect_analysis.root_cause == "缺少必填字段"
+
+    def test_invalid_defect_analysis_missing_root_cause(self):
+        """缺少 root_cause 时 Pydantic 报错"""
+        from core.schemas import DefectAnalysisResult
+        from pydantic import ValidationError
+        data = {
+            "defect_analysis": {
+                "error_type": "AssertionError"
+                # 缺少必填的 root_cause
+            }
+        }
+        with pytest.raises(ValidationError):
+            DefectAnalysisResult.model_validate(data)

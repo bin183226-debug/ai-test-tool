@@ -300,16 +300,16 @@ def test_get_user_by_valid_id(api, user_id):
 
     @staticmethod
     def _demo_test_data() -> str:
-        """Demo: 测试数据构造结果（94维：10个字段，每字段7-11个测试数据点）"""
+        """Demo: 测试数据构造结果"""
         return json.dumps({
             "test_data_sets": {
                 "name": {
-                    "valid": ["张三", "John Doe", "A", "李", "Maria Garcia-Lopez"],
+                    "valid": ["张三", "John Doe", "A", "Maria Garcia-Lopez"],
                     "boundary": ["", " "],
                     "invalid": [None, 123, "!@#$%"]
                 },
                 "username": {
-                    "valid": ["zhangsan", "john_doe", "admin001", "user-test"],
+                    "valid": ["zhangsan", "john_doe", "admin001"],
                     "boundary": ["", "a"],
                     "invalid": [None, "!@#$", "   "]
                 },
@@ -321,37 +321,12 @@ def test_get_user_by_valid_id(api, user_id):
                 "phone": {
                     "valid": ["1-770-736-8031", "+86-138-0000-1234", "021-12345678"],
                     "boundary": ["", "0"],
-                    "invalid": [None, "abc-phone", "12345", "1234567890123456"]
-                },
-                "website": {
-                    "valid": ["hildegard.org", "www.example.com", "https://test.io", "sub.domain.co.uk"],
-                    "boundary": ["", "a"],
-                    "invalid": [None, "http://", "not a url!", "ftp://invalid"]
+                    "invalid": [None, "abc-phone", "12345"]
                 },
                 "id": {
-                    "valid": [1, 42, 999, 10000],
+                    "valid": [1, 42, 999],
                     "boundary": [0, -1, 2147483647],
                     "invalid": ["abc", None, 3.14]
-                },
-                "company_name": {
-                    "valid": ["Romaguera-Crona", "Test Corp", "ABC有限公司"],
-                    "boundary": ["", "A"],
-                    "invalid": [None, 12345, "!@# Corp"]
-                },
-                "address_city": {
-                    "valid": ["Gwenborough", "北京", "New York City", "São Paulo"],
-                    "boundary": ["", "X"],
-                    "invalid": [None, 999, "City!@#"]
-                },
-                "address_zipcode": {
-                    "valid": ["92998-3874", "100000", "00000", "SW1A 1AA"],
-                    "boundary": ["", "0"],
-                    "invalid": [None, "ABCDE", "12345678901", "12@45"]
-                },
-                "address_street": {
-                    "valid": ["Kulas Light", "123 Main St", "中山路", "Calle Mayor 42"],
-                    "boundary": ["", " "],
-                    "invalid": [None, 42, "Street!@#"]
                 }
             },
             "data_combinations": [
@@ -359,29 +334,7 @@ def test_get_user_by_valid_id(api, user_id):
                 {"name": "", "username": "valid_user", "email": "valid@test.com", "phone": "13800001234", "id": 1, "scenario": "empty_name"},
                 {"name": "Test", "username": "valid_user", "email": "invalid-email", "phone": "13800001234", "id": 1, "scenario": "invalid_email"},
                 {"name": "Test", "username": "valid_user", "email": "valid@test.com", "phone": "13800001234", "id": -1, "scenario": "negative_id"},
-                {"name": "Test", "username": "", "email": "valid@test.com", "phone": "13800001234", "id": 1, "scenario": "empty_username"},
-                {"name": "Test", "username": "valid_user", "email": "valid@test.com", "phone": "abc", "id": 1, "scenario": "invalid_phone"},
-            ],
-            "metadata": {
-                "total_fields": 10,
-                "total_data_points": 94,
-                "breakdown": {
-                    "name": {"valid": 5, "boundary": 2, "invalid": 3, "total": 10},
-                    "username": {"valid": 4, "boundary": 2, "invalid": 3, "total": 9},
-                    "email": {"valid": 3, "boundary": 3, "invalid": 4, "total": 10},
-                    "phone": {"valid": 3, "boundary": 2, "invalid": 4, "total": 9},
-                    "website": {"valid": 4, "boundary": 2, "invalid": 4, "total": 10},
-                    "id": {"valid": 4, "boundary": 3, "invalid": 3, "total": 10},
-                    "company_name": {"valid": 3, "boundary": 2, "invalid": 3, "total": 8},
-                    "address_city": {"valid": 4, "boundary": 2, "invalid": 3, "total": 9},
-                    "address_zipcode": {"valid": 4, "boundary": 2, "invalid": 4, "total": 10},
-                    "address_street": {"valid": 4, "boundary": 2, "invalid": 3, "total": 9}
-                },
-                "total_valid": 38,
-                "total_boundary": 22,
-                "total_invalid": 34,
-                "methodology": "等价类划分(valid) + 边界值分析(boundary) + 异常值注入(invalid)"
-            }
+            ]
         }, ensure_ascii=False, indent=2)
 
     @staticmethod

@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 from datetime import datetime
 from typing import Optional
 from rich.console import Console
@@ -12,6 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from core.llm_client import LLMClient
+from core.schemas import TestCasesResult
 from prompts.test_case_prompt import SYSTEM_PROMPT, build_test_case_prompt
 
 console = Console()
@@ -97,17 +99,21 @@ class TestGenerator:
 
     @staticmethod
     def _parse_response(raw_response: str) -> dict:
-        """解析 LLM 返回的 JSON 响应"""
+        """
+        解析 LLM 返回的 JSON 响应，并通过 Pydantic 校验结构
+        """
         try:
-            # 尝试直接解析
-            return json.loads(raw_response)
+            raw_dict = json.loads(raw_response)
         except json.JSONDecodeError:
-            # 尝试提取 JSON 块（LLM 可能在 JSON 前后加了说明文字）
-            import re
             json_match = re.search(r'\{[\s\S]*\}', raw_response)
             if json_match:
-                return json.loads(json_match.group())
-            raise ValueError(f"Failed to parse LLM response as JSON:\n{raw_response[:500]}")
+                raw_dict = json.loads(json_match.group())
+            else:
+                raise ValueError(f"Failed to parse LLM response as JSON:\n{raw_response[:500]}")
+
+        # Pydantic 校验：确保输出结构符合预期
+        validated = TestCasesResult.model_validate(raw_dict)
+        return validated.model_dump()
 
     @staticmethod
     def _display_summary(result: dict):
