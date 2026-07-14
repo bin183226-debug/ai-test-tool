@@ -103,6 +103,17 @@ python main.py generate --input examples/api_doc_sample.json --provider claude
   建议: 增加参数校验的前置断言，避免因前置条件失败导致误判
 ```
 
+## 📊 可验证指标
+
+| 指标 | 数值 | 说明 |
+|------|------|------|
+| 代码覆盖率 | **85%** | pytest-cov 实测，未覆盖部分为真实 LLM API 调用分支 |
+| 生成用例可执行率 | **89%** | 9 个测试函数直接运行在真实 API 上，8 个通过 |
+| 结构化输出校验成功率 | **100%** | Pydantic 对合法/非法输入的 7 项校验全部正确 |
+| 单元测试 | **23 passed** | 覆盖 LLM 客户端、三个生成器、Swagger 解析、Pydantic 校验 |
+
+详见 [METRICS.md](METRICS.md)
+
 ## 🛠️ 技术栈
 
 - **Python 3.9+**
