@@ -3,13 +3,13 @@
 ## 1. 代码覆盖率（pytest-cov）
 
 ```
-23 passed, 85% coverage
+29 passed, 85% coverage
 
 Name                          Stmts   Miss  Cover
 -----------------------------------------------------------
 core/schemas.py                  40      0   100%
 core/test_data_generator.py      94      5    95%
-core/test_generator.py           86      9    90%
+core/test_generator.py           94      9    90%
 core/swagger_parser.py           52      8    85%
 core/defect_analyzer.py          67     12    82%
 prompts/test_case_prompt.py       6      1    83%
@@ -17,14 +17,37 @@ prompts/test_data_prompt.py       6      1    83%
 prompts/defect_prompt.py          9      2    78%
 core/llm_client.py               67     27    60%
 -----------------------------------------------------------
-TOTAL                           427     65    85%
+TOTAL                           435     65    85%
 ```
 
 > 未覆盖的代码主要是 OpenAI/Claude 真实 API 调用分支（需要 API Key 才能测试）。
 
 ---
 
-## 2. 生成用例可执行率
+## 2. 确定性端到端可执行率
+
+`tests/test_e2e.py` 使用标准库在随机本地端口启动受控 API，随后执行完整链路：
+
+```
+CLI 读取 API 文档
+  -> 生成 Pytest 文件和 conftest.py
+  -> 独立 Pytest 子进程加载 api fixture
+  -> 发起真实 HTTP 请求
+  -> 9 个生成测试全部通过
+```
+
+实测结果：
+
+```
+9 collected, 9 passed — 确定性端到端执行率 100%
+```
+
+测试不依赖公网；只有生成、fixture 加载、Base URL 配置、HTTP 请求和业务断言
+全部正常时才会通过。
+
+---
+
+## 3. 公网示例 API 兼容结果
 
 将 Demo 模式生成的 7 个测试用例（9 个测试函数，含参数化）直接运行在 JSONPlaceholder 真实 API 上：
 
@@ -46,7 +69,7 @@ PASSED  TC-007  删除用户
 
 ---
 
-## 3. 结构化输出校验成功率（Pydantic）
+## 4. 结构化输出校验成功率（Pydantic）
 
 对三种输出类型分别进行合法数据 + 异常数据的校验测试：
 
@@ -71,6 +94,7 @@ PASSED  TC-007  删除用户
 | 指标 | 数值 | 说明 |
 |------|------|------|
 | 代码覆盖率 | **85%** | pytest-cov 实测，未覆盖部分为真实 LLM API 调用分支 |
-| 生成用例可执行率 | **89%** | 9 个测试函数直接运行在真实 API 上，8 个通过 |
+| 确定性端到端执行率 | **100%** | 本地受控 API 上生成并执行 9 个测试，9 个全部通过 |
+| 公网示例 API 兼容结果 | **89%** | JSONPlaceholder 上 9 个测试通过 8 个 |
 | 结构化输出校验成功率 | **100%** | Pydantic 对合法/非法输入的 7 项校验全部正确 |
-| 单元测试 | **23 passed** | 覆盖 LLM 客户端、三个生成器、Swagger 解析、Pydantic 校验 |
+| 自动化测试 | **29 passed** | 28 个核心测试 + 1 个完整生成执行链路 E2E |

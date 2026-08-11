@@ -56,6 +56,41 @@ def load_input(input_path: str) -> str:
     return content
 
 
+def extract_base_url(input_path: str) -> str:
+    """从 JSON API 文档中提取可执行测试使用的 Base URL。"""
+    if not input_path.lower().endswith(".json"):
+        return ""
+
+    try:
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+    # 项目简化格式，或将完整地址直接放在 Swagger basePath 中的格式。
+    explicit_url = data.get("baseUrl") or data.get("base_url")
+    base_path = data.get("basePath", "")
+    if explicit_url:
+        return str(explicit_url).rstrip("/")
+    if isinstance(base_path, str) and base_path.startswith(("http://", "https://")):
+        return base_path.rstrip("/")
+
+    # OpenAPI 3.x
+    servers = data.get("servers") or []
+    if servers and isinstance(servers[0], dict) and servers[0].get("url"):
+        return str(servers[0]["url"]).rstrip("/")
+
+    # Swagger 2.x: schemes + host + basePath
+    host = data.get("host")
+    if host:
+        schemes = data.get("schemes") or ["https"]
+        scheme = schemes[0]
+        normalized_path = f"/{base_path.lstrip('/')}" if base_path else ""
+        return f"{scheme}://{host}{normalized_path}".rstrip("/")
+
+    return ""
+
+
 @click.group()
 def cli():
     """🤖 AI Test Tool - 基于大模型的智能测试辅助工具"""
@@ -69,7 +104,13 @@ def cli():
 @click.option("--output", "-o", default="output", help="输出目录")
 @click.option("--demo", is_flag=True, help="Demo 模式（无需 API Key）")
 @click.option("--requirements", "-r", default=None, help="额外测试要求")
-def generate(input_file, provider, api_key, output, demo, requirements):
+@click.option(
+    "--base-url",
+    default=None,
+    envvar="API_BASE_URL",
+    help="被测 API 的 Base URL；未指定时尝试从 JSON 文档提取",
+)
+def generate(input_file, provider, api_key, output, demo, requirements, base_url):
     """🧪 根据 API 文档生成测试用例"""
     console.print(Panel.fit(
         "[bold cyan]AI Test Case Generator[/bold cyan]\n"
@@ -81,6 +122,15 @@ def generate(input_file, provider, api_key, output, demo, requirements):
     api_doc = load_input(input_file)
     console.print(f"\n📄 Loaded API doc from: {input_file}")
 
+    resolved_base_url = (base_url or extract_base_url(input_file)).rstrip("/")
+    if resolved_base_url:
+        console.print(f"🔗 Base URL: {resolved_base_url}")
+    else:
+        console.print(
+            "[yellow]⚠ Base URL 未配置；运行生成用例时需传入 "
+            "pytest --base-url 或设置 API_BASE_URL[/yellow]"
+        )
+
     # 创建 LLM 客户端
     llm = create_llm_client(provider, api_key, demo)
 
@@ -89,7 +139,8 @@ def generate(input_file, provider, api_key, output, demo, requirements):
     filepath = generator.generate_and_save(
         api_doc=api_doc,
         output_dir=output,
-        extra_requirements=requirements or ""
+        extra_requirements=requirements or "",
+        base_url=resolved_base_url,
     )
 
     console.print(f"\n[bold green]🎉 Done! Test file: {filepath}[/bold green]")

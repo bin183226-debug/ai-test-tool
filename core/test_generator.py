@@ -61,7 +61,7 @@ class TestGenerator:
         return result
 
     def generate_and_save(self, api_doc: str, output_dir: str = "output",
-                          extra_requirements: str = "") -> str:
+                          extra_requirements: str = "", base_url: str = "") -> str:
         """
         生成测试用例并保存为可执行的 Pytest 文件
 
@@ -69,6 +69,7 @@ class TestGenerator:
             api_doc: API 文档内容
             output_dir: 输出目录
             extra_requirements: 额外要求
+            base_url: 被测 API 的基础地址，将写入生成的 conftest.py
 
         Returns:
             生成的文件路径
@@ -92,8 +93,14 @@ class TestGenerator:
         with open(json_path, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
 
+        # 生成可直接执行测试所需的 requests 客户端和 api fixture。
+        conftest_path = os.path.join(output_dir, "conftest.py")
+        with open(conftest_path, "w", encoding="utf-8") as f:
+            f.write(self._build_conftest(base_url))
+
         console.print(f"\n[green]✅ Test file saved: {filepath}[/green]")
         console.print(f"[green]✅ JSON result saved: {json_path}[/green]")
+        console.print(f"[green]✅ Pytest fixture saved: {conftest_path}[/green]")
 
         return filepath
 
@@ -186,3 +193,102 @@ class TestGenerator:
             lines.append('')
 
         return '\n'.join(lines)
+
+    @staticmethod
+    def _build_conftest(base_url: str = "") -> str:
+        """生成 requests API 客户端及 Pytest api fixture。"""
+        normalized_base_url = (base_url or "").rstrip("/")
+        return f'''"""
+AI Test Tool generated Pytest fixtures.
+
+Base URL precedence:
+1. pytest --base-url
+2. API_BASE_URL environment variable
+3. URL detected from the input API document
+"""
+
+import os
+
+import pytest
+import requests
+
+
+DEFAULT_BASE_URL = {normalized_base_url!r}
+
+
+class APIClient:
+    """A small requests client that accepts relative API paths."""
+
+    def __init__(self, base_url, timeout=10.0):
+        if not base_url:
+            raise ValueError(
+                "API Base URL is required. Pass pytest --base-url or set API_BASE_URL."
+            )
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.session = requests.Session()
+
+    def request(self, method, path, **kwargs):
+        if path.startswith(("http://", "https://")):
+            url = path
+        else:
+            url = f"{{self.base_url}}/{{path.lstrip('/')}}"
+        kwargs.setdefault("timeout", self.timeout)
+        return self.session.request(method=method, url=url, **kwargs)
+
+    def get(self, path, **kwargs):
+        return self.request("GET", path, **kwargs)
+
+    def post(self, path, **kwargs):
+        return self.request("POST", path, **kwargs)
+
+    def put(self, path, **kwargs):
+        return self.request("PUT", path, **kwargs)
+
+    def patch(self, path, **kwargs):
+        return self.request("PATCH", path, **kwargs)
+
+    def delete(self, path, **kwargs):
+        return self.request("DELETE", path, **kwargs)
+
+    def close(self):
+        self.session.close()
+
+
+def pytest_addoption(parser):
+    group = parser.getgroup("ai-test-tool")
+    group.addoption(
+        "--base-url",
+        action="store",
+        default=None,
+        help="Base URL of the API under test (or set API_BASE_URL)",
+    )
+    group.addoption(
+        "--request-timeout",
+        action="store",
+        type=float,
+        default=10.0,
+        help="HTTP request timeout in seconds (default: 10)",
+    )
+
+
+@pytest.fixture(scope="session")
+def api(request):
+    base_url = (
+        request.config.getoption("--base-url")
+        or os.environ.get("API_BASE_URL")
+        or DEFAULT_BASE_URL
+    )
+    if not base_url:
+        pytest.fail(
+            "API Base URL is required. Run pytest with --base-url URL "
+            "or set API_BASE_URL."
+        )
+
+    client = APIClient(
+        base_url=base_url,
+        timeout=request.config.getoption("--request-timeout"),
+    )
+    yield client
+    client.close()
+'''

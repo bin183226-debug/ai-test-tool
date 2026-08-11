@@ -10,6 +10,7 @@ from core.test_generator import TestGenerator
 from core.test_data_generator import TestDataGenerator
 from core.defect_analyzer import DefectAnalyzer
 from core.swagger_parser import SwaggerParser
+from main import extract_base_url
 
 
 # ============================================================
@@ -97,7 +98,8 @@ class TestTestGenerator:
         gen = TestGenerator(llm)
         filepath = gen.generate_and_save(
             api_doc="GET /users - 获取用户列表",
-            output_dir=str(tmp_path)
+            output_dir=str(tmp_path),
+            base_url="https://api.example.com/v1/",
         )
         assert filepath.endswith(".py")
         # 验证文件内容
@@ -105,6 +107,52 @@ class TestTestGenerator:
             content = f.read()
         assert "def test_" in content
         assert "import pytest" in content
+
+        conftest_path = tmp_path / "conftest.py"
+        assert conftest_path.exists()
+        conftest_content = conftest_path.read_text(encoding="utf-8")
+        assert "def api(request):" in conftest_content
+        assert "https://api.example.com/v1" in conftest_content
+
+    def test_generated_api_client_joins_relative_url(self):
+        """生成的 APIClient 能拼接相对路径并设置默认超时。"""
+        namespace = {}
+        exec(TestGenerator._build_conftest("https://api.example.com/v1/"), namespace)
+
+        calls = []
+
+        class FakeSession:
+            def request(self, **kwargs):
+                calls.append(kwargs)
+                return "response"
+
+            def close(self):
+                pass
+
+        client = namespace["APIClient"]("https://api.example.com/v1/", timeout=3.5)
+        client.session = FakeSession()
+
+        result = client.get("/users", params={"page": 1})
+
+        assert result == "response"
+        assert calls == [{
+            "method": "GET",
+            "url": "https://api.example.com/v1/users",
+            "params": {"page": 1},
+            "timeout": 3.5,
+        }]
+
+    def test_generated_api_client_preserves_absolute_url(self):
+        """完整 URL 不应再次拼接 Base URL。"""
+        namespace = {}
+        exec(TestGenerator._build_conftest("https://api.example.com"), namespace)
+        client = namespace["APIClient"]("https://api.example.com")
+
+        calls = []
+        client.session.request = lambda **kwargs: calls.append(kwargs)
+        client.get("https://other.example.com/health")
+
+        assert calls[0]["url"] == "https://other.example.com/health"
 
 
 # ============================================================
@@ -218,6 +266,45 @@ class TestSwaggerParser:
         result = SwaggerParser.parse_dict(swagger)
         assert "GET /users" in result
         assert "Test API" in result
+
+
+# ============================================================
+#  Base URL 配置测试
+# ============================================================
+
+class TestBaseUrlConfig:
+    """从不同 API 文档格式提取 Base URL。"""
+
+    def test_extract_explicit_base_path_url(self, tmp_path):
+        api_doc = tmp_path / "api.json"
+        api_doc.write_text(json.dumps({
+            "basePath": "https://api.example.com/v1/",
+            "endpoints": [],
+        }), encoding="utf-8")
+
+        assert extract_base_url(str(api_doc)) == "https://api.example.com/v1"
+
+    def test_extract_openapi_server(self, tmp_path):
+        api_doc = tmp_path / "openapi.json"
+        api_doc.write_text(json.dumps({
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://staging.example.com/api/"}],
+            "paths": {},
+        }), encoding="utf-8")
+
+        assert extract_base_url(str(api_doc)) == "https://staging.example.com/api"
+
+    def test_extract_swagger_host_and_base_path(self, tmp_path):
+        api_doc = tmp_path / "swagger.json"
+        api_doc.write_text(json.dumps({
+            "swagger": "2.0",
+            "schemes": ["http"],
+            "host": "localhost:8080",
+            "basePath": "/v2",
+            "paths": {},
+        }), encoding="utf-8")
+
+        assert extract_base_url(str(api_doc)) == "http://localhost:8080/v2"
 
 
 # ============================================================

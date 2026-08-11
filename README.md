@@ -30,7 +30,8 @@ ai-test-tool/
 │   └── error_log_sample.txt   # 示例错误日志
 ├── output/                    # 生成的测试用例输出目录
 ├── tests/
-│   └── test_core.py           # 工具自身的单元测试
+│   ├── test_core.py           # 工具自身的单元测试
+│   └── test_e2e.py            # 生成并执行用例的端到端测试
 ├── main.py                    # CLI 入口
 ├── requirements.txt
 └── README.md
@@ -49,7 +50,37 @@ pip install -r requirements.txt
 ```bash
 # 使用内置 Demo 模式，无需配置 LLM API
 python main.py generate --input examples/api_doc_sample.json --demo
+
+# 生成器会同时创建 output/conftest.py；示例文档中的 Base URL 会被自动识别
+pytest output/test_generated_*.py
 ```
+
+也可以显式配置被测服务地址。配置优先级为：`--base-url`、环境变量
+`API_BASE_URL`、API 文档中的 `servers/baseUrl/basePath`：
+
+```bash
+python main.py generate --input api_doc.json --demo --base-url https://api.example.com
+
+# 运行时仍可覆盖生成时的地址，并可调整请求超时
+pytest output/test_generated_*.py \
+  --base-url https://staging-api.example.com \
+  --request-timeout 15
+```
+
+生成的 `conftest.py` 提供 `api` fixture，支持相对接口路径以及
+`GET/POST/PUT/PATCH/DELETE` 请求，并在测试会话结束后自动关闭连接。
+
+### 端到端验证
+
+项目包含一个不访问公网的端到端测试。它会启动本地可控 API，通过 CLI
+生成测试文件，再在独立 Pytest 进程中执行生成的 9 个 HTTP 测试：
+
+```bash
+pytest tests/test_e2e.py -v
+```
+
+只有 CLI 生成成功、`conftest.py` 和 `api` fixture 正常加载、HTTP 请求实际
+到达本地服务并且 9 个断言全部通过时，该测试才会通过。
 
 ### 3. 接入 LLM
 
@@ -108,9 +139,10 @@ python main.py generate --input examples/api_doc_sample.json --provider claude
 | 指标 | 数值 | 说明 |
 |------|------|------|
 | 代码覆盖率 | **85%** | pytest-cov 实测，未覆盖部分为真实 LLM API 调用分支 |
-| 生成用例可执行率 | **89%** | 9 个测试函数直接运行在真实 API 上，8 个通过 |
+| 确定性端到端执行率 | **100%** | 本地受控 API 上生成并执行 9 个测试，9 个全部通过 |
+| 公网示例 API 兼容结果 | **89%** | JSONPlaceholder 上 9 个测试通过 8 个，1 个因假 API 不校验字段而失败 |
 | 结构化输出校验成功率 | **100%** | Pydantic 对合法/非法输入的 7 项校验全部正确 |
-| 单元测试 | **23 passed** | 覆盖 LLM 客户端、三个生成器、Swagger 解析、Pydantic 校验 |
+| 自动化测试 | **29 passed** | 28 个核心测试 + 1 个完整生成执行链路 E2E |
 
 详见 [METRICS.md](METRICS.md)
 
