@@ -5,7 +5,6 @@
 
 import json
 import os
-import re
 from datetime import datetime
 from typing import Optional, List
 from rich.console import Console
@@ -13,6 +12,7 @@ from rich.table import Table
 
 from core.llm_client import LLMClient
 from core.schemas import TestDataResult
+from core.structured_output import StructuredOutputParser
 from prompts.test_data_prompt import SYSTEM_PROMPT, build_test_data_prompt
 
 console = Console()
@@ -20,6 +20,8 @@ console = Console()
 
 class TestDataGenerator:
     """AI 驱动的测试数据构造器"""
+
+    __test__ = False
 
     def __init__(self, llm_client: LLMClient):
         self.llm = llm_client
@@ -44,15 +46,23 @@ class TestDataGenerator:
 
         # 调用 LLM
         console.print(f"[2/3] Calling {self.llm.provider} LLM...")
-        raw_response = self.llm.chat(
-            system_prompt=SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-            temperature=0.4
-        )
+        if hasattr(self.llm, "chat_json"):
+            result = self.llm.chat_json(
+                system_prompt=SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                temperature=0.4,
+                validator=self._validate_parsed_result,
+                repair_attempts=1,
+            )
+        else:
+            raw_response = self.llm.chat(
+                system_prompt=SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                temperature=0.4,
+            )
+            result = self._parse_response(raw_response)
 
-        # 解析结果
-        console.print("[3/3] Parsing response...")
-        result = self._parse_response(raw_response)
+        console.print("[3/3] Structured output validated...")
 
         # 展示结果
         self._display_data_sets(result)
@@ -85,16 +95,12 @@ class TestDataGenerator:
     @staticmethod
     def _parse_response(raw_response: str) -> dict:
         """解析 LLM 返回的 JSON，并通过 Pydantic 校验结构"""
-        try:
-            raw_dict = json.loads(raw_response)
-        except json.JSONDecodeError:
-            json_match = re.search(r'\{[\s\S]*\}', raw_response)
-            if json_match:
-                raw_dict = json.loads(json_match.group())
-            else:
-                raise ValueError(f"Failed to parse response:\n{raw_response[:500]}")
+        return TestDataGenerator._validate_parsed_result(
+            StructuredOutputParser.parse(raw_response)
+        )
 
-        # Pydantic 校验
+    @staticmethod
+    def _validate_parsed_result(raw_dict: dict) -> dict:
         validated = TestDataResult.model_validate(raw_dict)
         return validated.model_dump()
 
@@ -122,8 +128,11 @@ class TestDataGenerator:
         if combinations:
             console.print(f"\n[bold]Generated {len(combinations)} data combinations:[/bold]")
             for i, combo in enumerate(combinations, 1):
-                scenario = combo.pop("scenario", f"scenario_{i}")
-                console.print(f"  {i}. [{scenario}] {combo}")
+                scenario = combo.get("scenario", f"scenario_{i}")
+                display_data = {
+                    key: value for key, value in combo.items() if key != "scenario"
+                }
+                console.print(f"  {i}. [{scenario}] {display_data}")
 
     @staticmethod
     def _build_python_data_module(result: dict) -> str:
@@ -160,8 +169,8 @@ class TestDataGenerator:
             lines.append('# @pytest.mark.parametrize("data", DATA_COMBINATIONS,')
             lines.append('#     ids=[d["scenario"] for d in DATA_COMBINATIONS])')
             lines.append('# def test_with_data(api, data):')
-            lines.append('#     scenario = data.pop("scenario")')
-            lines.append('#     response = api.post("/endpoint", json=data)')
+            lines.append('#     payload = {k: v for k, v in data.items() if k != "scenario"}')
+            lines.append('#     response = api.post("/endpoint", json=payload)')
             lines.append('#     ...')
 
         return '\n'.join(lines)

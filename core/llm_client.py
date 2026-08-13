@@ -4,8 +4,16 @@ LLM 客户端 - 多 Provider 适配层
 """
 
 import json
-from typing import Optional
+import os
+import random
+import threading
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Callable, Optional
 from rich.console import Console
+
+from core.structured_output import StructuredOutputError, StructuredOutputParser
 
 console = Console()
 
@@ -13,7 +21,14 @@ console = Console()
 class LLMClient:
     """统一的 LLM 调用客户端"""
 
-    def __init__(self, provider: str = "demo", api_key: Optional[str] = None, model: Optional[str] = None):
+    def __init__(self, provider: str = "demo", api_key: Optional[str] = None,
+                 model: Optional[str] = None, request_timeout: float = 30.0,
+                 max_retries: int = 2, retry_base_delay: float = 0.5,
+                 retry_max_delay: float = 8.0,
+                 min_request_interval: float = 0.0,
+                 sleep_fn: Callable[[float], None] = time.sleep,
+                 time_fn: Callable[[], float] = time.monotonic,
+                 random_fn: Callable[[], float] = random.random):
         """
         初始化 LLM 客户端
 
@@ -21,10 +36,34 @@ class LLMClient:
             provider: 提供商，支持 "openai" / "claude" / "demo"
             api_key: API Key（Demo 模式可不传）
             model: 模型名称（不传则使用默认）
+            request_timeout: 单次 SDK 请求超时秒数
+            max_retries: 可重试错误的最大重试次数（不含首次请求）
+            retry_base_delay: 指数退避基础秒数
+            retry_max_delay: 单次退避最大秒数
+            min_request_interval: 同一客户端两次请求的最小间隔
         """
         self.provider = provider.lower()
         self.api_key = api_key
         self.model = model
+        if request_timeout <= 0:
+            raise ValueError("request_timeout must be greater than 0")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
+        if retry_base_delay < 0 or retry_max_delay < 0:
+            raise ValueError("retry delays cannot be negative")
+        if min_request_interval < 0:
+            raise ValueError("min_request_interval cannot be negative")
+
+        self.request_timeout = request_timeout
+        self.max_retries = max_retries
+        self.retry_base_delay = retry_base_delay
+        self.retry_max_delay = retry_max_delay
+        self.min_request_interval = min_request_interval
+        self._sleep = sleep_fn
+        self._time = time_fn
+        self._random = random_fn
+        self._last_request_at = None
+        self._rate_limit_lock = threading.Lock()
 
         if self.provider == "openai":
             self._init_openai()
@@ -39,9 +78,10 @@ class LLMClient:
         """初始化 OpenAI 客户端"""
         try:
             import openai
-            import os
             self.client = openai.OpenAI(
-                api_key=self.api_key or os.environ.get("OPENAI_API_KEY")
+                api_key=self.api_key or os.environ.get("OPENAI_API_KEY"),
+                timeout=self.request_timeout,
+                max_retries=0,
             )
             self.model = self.model or "gpt-4o"
             console.print(f"[green]✓ OpenAI client initialized (model: {self.model})[/green]")
@@ -52,9 +92,10 @@ class LLMClient:
         """初始化 Claude 客户端"""
         try:
             import anthropic
-            import os
             self.client = anthropic.Anthropic(
-                api_key=self.api_key or os.environ.get("ANTHROPIC_API_KEY")
+                api_key=self.api_key or os.environ.get("ANTHROPIC_API_KEY"),
+                timeout=self.request_timeout,
+                max_retries=0,
             )
             self.model = self.model or "claude-sonnet-4-20250514"
             console.print(f"[green]✓ Claude client initialized (model: {self.model})[/green]")
@@ -82,28 +123,154 @@ class LLMClient:
 
     def _openai_chat(self, system_prompt: str, user_prompt: str, temperature: float) -> str:
         """OpenAI 调用"""
-        response = self.client.chat.completions.create(
-            model=self.model,
-            temperature=temperature,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+        response = self._request_with_retry(
+            lambda: self.client.chat.completions.create(
+                model=self.model,
+                temperature=temperature,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
         )
         return response.choices[0].message.content
 
     def _claude_chat(self, system_prompt: str, user_prompt: str, temperature: float) -> str:
         """Claude 调用"""
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=4096,
-            temperature=temperature,
-            system=system_prompt,
-            messages=[
-                {"role": "user", "content": user_prompt},
-            ],
+        response = self._request_with_retry(
+            lambda: self.client.messages.create(
+                model=self.model,
+                max_tokens=4096,
+                temperature=temperature,
+                system=system_prompt,
+                messages=[
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
         )
         return response.content[0].text
+
+    def chat_json(self, system_prompt: str, user_prompt: str,
+                  temperature: float = 0.3, validator=None,
+                  repair_attempts: int = 1):
+        """获取、解析并按需让 LLM 修复结构化 JSON 输出。"""
+        if repair_attempts < 0:
+            raise ValueError("repair_attempts cannot be negative")
+
+        raw_response = self.chat(system_prompt, user_prompt, temperature)
+        last_error = None
+
+        for attempt in range(repair_attempts + 1):
+            try:
+                parsed = StructuredOutputParser.parse(raw_response)
+                return validator(parsed) if validator else parsed
+            except Exception as error:
+                last_error = error
+                if attempt >= repair_attempts:
+                    break
+
+                raw_response = self.chat(
+                    system_prompt=(
+                        "你是 JSON 格式修复器。只返回修复后的完整 JSON，"
+                        "不要返回 Markdown 或解释文字。不得改变原始业务含义。"
+                    ),
+                    user_prompt=(
+                        "以下结构化输出无法解析或未通过 Schema 校验。\n"
+                        f"错误：{type(error).__name__}: {error}\n"
+                        "原始输出：\n"
+                        f"{str(raw_response)[:12000]}"
+                    ),
+                    temperature=0.0,
+                )
+
+        raise StructuredOutputError(
+            "Structured output repair failed after "
+            f"{repair_attempts} attempt(s): {last_error}"
+        ) from last_error
+
+    def _request_with_retry(self, request_callable):
+        """统一处理超时、连接错误、429 和服务端错误。"""
+        for attempt in range(self.max_retries + 1):
+            self._wait_for_rate_limit()
+            try:
+                return request_callable()
+            except Exception as error:
+                if attempt >= self.max_retries or not self._is_retryable(error):
+                    raise
+                delay = self._retry_delay(error, attempt)
+                console.print(
+                    f"[yellow]LLM request failed ({type(error).__name__}); "
+                    f"retrying in {delay:.2f}s "
+                    f"[{attempt + 1}/{self.max_retries}][/yellow]"
+                )
+                self._sleep(delay)
+
+        raise AssertionError("unreachable")
+
+    def _wait_for_rate_limit(self):
+        """客户端内的线程安全最小请求间隔限制。"""
+        with self._rate_limit_lock:
+            now = self._time()
+            if self._last_request_at is not None:
+                remaining = self.min_request_interval - (now - self._last_request_at)
+                if remaining > 0:
+                    self._sleep(remaining)
+                    now = self._time()
+            self._last_request_at = now
+
+    @staticmethod
+    def _status_code(error):
+        status_code = getattr(error, "status_code", None)
+        if status_code is not None:
+            return status_code
+        response = getattr(error, "response", None)
+        return getattr(response, "status_code", None)
+
+    @classmethod
+    def _is_retryable(cls, error):
+        status_code = cls._status_code(error)
+        if status_code in {408, 409, 425, 429}:
+            return True
+        if isinstance(status_code, int) and status_code >= 500:
+            return True
+
+        error_name = type(error).__name__.lower()
+        return any(keyword in error_name for keyword in (
+            "timeout", "connection", "ratelimit", "temporarilyunavailable"
+        ))
+
+    def _retry_delay(self, error, attempt):
+        retry_after = self._retry_after_seconds(error)
+        if retry_after is not None:
+            return min(max(0.0, retry_after), self.retry_max_delay)
+
+        exponential_delay = self.retry_base_delay * (2 ** attempt)
+        jitter = exponential_delay * 0.2 * self._random()
+        return min(exponential_delay + jitter, self.retry_max_delay)
+
+    @staticmethod
+    def _retry_after_seconds(error):
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", None) or getattr(error, "headers", None)
+        if not headers:
+            return None
+
+        value = headers.get("retry-after") or headers.get("Retry-After")
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(value))
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                return max(
+                    0.0,
+                    (retry_at - datetime.now(timezone.utc)).total_seconds(),
+                )
+            except (TypeError, ValueError, OverflowError):
+                return None
 
     def _demo_response(self, user_prompt: str) -> str:
         """

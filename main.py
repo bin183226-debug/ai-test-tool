@@ -10,12 +10,13 @@ AI Test Tool - CLI 入口
 
 import json
 import os
+import sys
 import click
 from rich.console import Console
 from rich.panel import Panel
 
 from core.llm_client import LLMClient
-from core.test_generator import TestGenerator
+from core.test_generator import TestGenerator, GeneratedTestValidationError
 from core.test_data_generator import TestDataGenerator
 from core.defect_analyzer import DefectAnalyzer
 from core.swagger_parser import SwaggerParser
@@ -23,11 +24,34 @@ from core.swagger_parser import SwaggerParser
 console = Console()
 
 
+def configure_utf8_output():
+    """让 Windows/GBK 终端安全输出中文和 emoji。"""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError, ValueError):
+                # 测试捕获器、IDE 或已关闭的输出流可能不支持重配置。
+                pass
+
+
 def create_llm_client(provider: str, api_key: str = None, demo: bool = False) -> LLMClient:
     """创建 LLM 客户端"""
     if demo:
         return LLMClient(provider="demo")
-    return LLMClient(provider=provider, api_key=api_key)
+    return LLMClient(
+        provider=provider,
+        api_key=api_key,
+        request_timeout=float(os.environ.get("LLM_REQUEST_TIMEOUT", "30")),
+        max_retries=int(os.environ.get("LLM_MAX_RETRIES", "2")),
+        retry_base_delay=float(os.environ.get("LLM_RETRY_BASE_DELAY", "0.5")),
+        retry_max_delay=float(os.environ.get("LLM_RETRY_MAX_DELAY", "8")),
+        min_request_interval=float(
+            os.environ.get("LLM_MIN_REQUEST_INTERVAL", "0")
+        ),
+    )
 
 
 def load_input(input_path: str) -> str:
@@ -110,7 +134,33 @@ def cli():
     envvar="API_BASE_URL",
     help="被测 API 的 Base URL；未指定时尝试从 JSON 文档提取",
 )
-def generate(input_file, provider, api_key, output, demo, requirements, base_url):
+@click.option(
+    "--validate-code/--no-validate-code",
+    default=True,
+    help="生成后执行 AST、语法和危险操作检查（默认开启）",
+)
+@click.option(
+    "--execute-validation",
+    is_flag=True,
+    help="在受限子进程中实际执行生成测试；可能调用有副作用的 API",
+)
+@click.option(
+    "--max-repair-attempts",
+    type=click.IntRange(0, 5),
+    default=2,
+    show_default=True,
+    help="校验失败后调用 LLM 自动修复的最大次数",
+)
+@click.option(
+    "--execution-timeout",
+    type=click.FloatRange(1.0, 300.0),
+    default=30.0,
+    show_default=True,
+    help="受限子进程执行超时秒数",
+)
+def generate(input_file, provider, api_key, output, demo, requirements, base_url,
+             validate_code, execute_validation, max_repair_attempts,
+             execution_timeout):
     """🧪 根据 API 文档生成测试用例"""
     console.print(Panel.fit(
         "[bold cyan]AI Test Case Generator[/bold cyan]\n"
@@ -131,17 +181,34 @@ def generate(input_file, provider, api_key, output, demo, requirements, base_url
             "pytest --base-url 或设置 API_BASE_URL[/yellow]"
         )
 
+    if execute_validation:
+        if not validate_code:
+            raise click.UsageError(
+                "--execute-validation 不能与 --no-validate-code 同时使用"
+            )
+        console.print(
+            "[yellow]⚠ 已开启执行校验：生成测试可能发送 POST/PUT/PATCH/DELETE "
+            "请求，请仅指向测试环境[/yellow]"
+        )
+
     # 创建 LLM 客户端
     llm = create_llm_client(provider, api_key, demo)
 
     # 生成测试用例
     generator = TestGenerator(llm)
-    filepath = generator.generate_and_save(
-        api_doc=api_doc,
-        output_dir=output,
-        extra_requirements=requirements or "",
-        base_url=resolved_base_url,
-    )
+    try:
+        filepath = generator.generate_and_save(
+            api_doc=api_doc,
+            output_dir=output,
+            extra_requirements=requirements or "",
+            base_url=resolved_base_url,
+            validate_code=validate_code,
+            execute_validation=execute_validation,
+            max_repair_attempts=max_repair_attempts,
+            execution_timeout=execution_timeout,
+        )
+    except GeneratedTestValidationError as error:
+        raise click.ClickException(str(error)) from error
 
     console.print(f"\n[bold green]🎉 Done! Test file: {filepath}[/bold green]")
 
@@ -256,4 +323,5 @@ def analyze_pytest(input_file, provider, api_key, demo):
 
 
 if __name__ == "__main__":
+    configure_utf8_output()
     cli()

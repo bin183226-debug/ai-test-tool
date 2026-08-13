@@ -134,6 +134,11 @@ def test_generate_and_execute_tests_end_to_end(tmp_path):
                 "--demo",
                 "--base-url",
                 base_url,
+                "--execute-validation",
+                "--max-repair-attempts",
+                "1",
+                "--execution-timeout",
+                "15",
                 "--output",
                 str(output_dir),
             ],
@@ -149,6 +154,14 @@ def test_generate_and_execute_tests_end_to_end(tmp_path):
         generated_tests = list(output_dir.glob("test_generated_*.py"))
         assert len(generated_tests) == 1
         assert (output_dir / "conftest.py").exists()
+        validation_reports = list(output_dir.glob("validation_report_*.json"))
+        assert len(validation_reports) == 1
+        validation_report = json.loads(
+            validation_reports[0].read_text(encoding="utf-8")
+        )
+        assert validation_report["passed"] is True
+        assert validation_report["execution_enabled"] is True
+        assert validation_report["history"][0]["execution"]["returncode"] == 0
 
         pytest_result = _run(
             [
@@ -173,3 +186,33 @@ def test_generate_and_execute_tests_end_to_end(tmp_path):
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
+
+
+def test_cli_runs_when_parent_console_uses_gbk(tmp_path):
+    """Windows 常见 GBK 环境下输出中文和 emoji 不应触发编码异常。"""
+    project_root = Path(__file__).resolve().parents[1]
+    output_dir = tmp_path / "gbk-output"
+    env = os.environ.copy()
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONIOENCODING"] = "gbk"
+
+    result = _run(
+        [
+            sys.executable,
+            "main.py",
+            "generate",
+            "--input",
+            "examples/api_doc_sample.json",
+            "--demo",
+            "--output",
+            str(output_dir),
+        ],
+        cwd=project_root,
+        env=env,
+    )
+
+    assert result.returncode == 0, (
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+    assert "UnicodeEncodeError" not in result.stderr
+    assert list(output_dir.glob("test_generated_*.py"))

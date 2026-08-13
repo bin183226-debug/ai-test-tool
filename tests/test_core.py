@@ -4,13 +4,15 @@ AI Test Tool - 单元测试
 """
 
 import json
+from copy import deepcopy
 import pytest
+from core.code_validator import GeneratedTestValidator
 from core.llm_client import LLMClient
-from core.test_generator import TestGenerator
+from core.test_generator import TestGenerator, GeneratedTestValidationError
 from core.test_data_generator import TestDataGenerator
 from core.defect_analyzer import DefectAnalyzer
 from core.swagger_parser import SwaggerParser
-from main import extract_base_url
+from main import configure_utf8_output, extract_base_url
 
 
 # ============================================================
@@ -92,6 +94,55 @@ class TestTestGenerator:
             for field in required_fields:
                 assert field in tc, f"Missing field '{field}' in test case"
 
+    def test_summary_is_recalculated_from_actual_test_cases(self):
+        """LLM 返回的错误汇总必须被实际用例统计覆盖。"""
+        raw_result = {
+            "test_cases": [
+                {
+                    "id": "TC-001",
+                    "name": "get",
+                    "priority": "P0",
+                    "method": "get",
+                    "endpoint": "/users",
+                    "expected_status": 200,
+                    "test_code": "def test_get():\n    assert True",
+                },
+                {
+                    "id": "TC-002",
+                    "name": "post",
+                    "priority": "P1",
+                    "method": "POST",
+                    "endpoint": "/users",
+                    "expected_status": 201,
+                    "test_code": "def test_post():\n    assert True",
+                },
+                {
+                    "id": "TC-003",
+                    "name": "another post",
+                    "priority": "P0",
+                    "method": "post",
+                    "endpoint": "/users",
+                    "expected_status": 201,
+                    "test_code": "def test_post_again():\n    assert True",
+                },
+            ],
+            "summary": {
+                "total": 99,
+                "by_priority": {"P2": 99},
+                "by_method": {"DELETE": 99},
+                "coverage": "保留原覆盖说明",
+            },
+        }
+
+        result = TestGenerator._parse_response(json.dumps(raw_result))
+
+        assert result["summary"] == {
+            "total": 3,
+            "by_priority": {"P0": 2, "P1": 1, "P2": 0},
+            "by_method": {"GET": 1, "POST": 2},
+            "coverage": "保留原覆盖说明",
+        }
+
     def test_generate_and_save(self, tmp_path):
         """生成并保存测试文件"""
         llm = LLMClient(provider="demo")
@@ -113,6 +164,10 @@ class TestTestGenerator:
         conftest_content = conftest_path.read_text(encoding="utf-8")
         assert "def api(request):" in conftest_content
         assert "https://api.example.com/v1" in conftest_content
+        reports = list(tmp_path.glob("validation_report_*.json"))
+        assert len(reports) == 1
+        report = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert report["passed"] is True
 
     def test_generated_api_client_joins_relative_url(self):
         """生成的 APIClient 能拼接相对路径并设置默认超时。"""
@@ -142,17 +197,218 @@ class TestTestGenerator:
             "timeout": 3.5,
         }]
 
-    def test_generated_api_client_preserves_absolute_url(self):
-        """完整 URL 不应再次拼接 Base URL。"""
+    def test_generated_api_client_rejects_cross_origin_url(self):
+        """完整 URL 不得绕过 Base URL 访问其他来源。"""
         namespace = {}
         exec(TestGenerator._build_conftest("https://api.example.com"), namespace)
         client = namespace["APIClient"]("https://api.example.com")
 
-        calls = []
-        client.session.request = lambda **kwargs: calls.append(kwargs)
-        client.get("https://other.example.com/health")
+        with pytest.raises(ValueError, match="Cross-origin"):
+            client.get("https://other.example.com/health")
 
-        assert calls[0]["url"] == "https://other.example.com/health"
+    def test_auto_repair_after_syntax_failure(self, tmp_path):
+        """语法失败应反馈给 LLM，并保存修复后的可执行代码。"""
+        broken_result = {
+            "test_cases": [{
+                "id": "TC-001",
+                "name": "broken",
+                "priority": "P0",
+                "method": "GET",
+                "endpoint": "/health",
+                "expected_status": 200,
+                "test_code": "def test_health(:\n    pass",
+            }],
+            "summary": {"total": 1},
+        }
+        repaired_result = {
+            **broken_result,
+            "test_cases": [{
+                **broken_result["test_cases"][0],
+                "name": "repaired",
+                "test_code": "def test_health():\n    assert 1 == 1",
+            }],
+        }
+
+        class RepairingLLM:
+            provider = "repair-test"
+
+            def __init__(self):
+                self.responses = [broken_result, repaired_result]
+                self.calls = []
+
+            def chat(self, system_prompt, user_prompt, temperature):
+                self.calls.append({
+                    "system_prompt": system_prompt,
+                    "user_prompt": user_prompt,
+                    "temperature": temperature,
+                })
+                return json.dumps(self.responses.pop(0), ensure_ascii=False)
+
+        llm = RepairingLLM()
+        generator = TestGenerator(llm)
+        filepath = generator.generate_and_save(
+            api_doc="GET /health",
+            output_dir=str(tmp_path),
+            max_repair_attempts=1,
+        )
+
+        assert len(llm.calls) == 2
+        assert "修复" in llm.calls[1]["user_prompt"]
+        assert "def test_health():" in (
+            tmp_path / filepath.split("\\")[-1].split("/")[-1]
+        ).read_text(encoding="utf-8")
+        report_file = next(tmp_path.glob("validation_report_*.json"))
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert report["repair_attempts_used"] == 1
+        assert report["history"][0]["passed"] is False
+        assert report["history"][1]["passed"] is True
+
+    def test_auto_repair_after_pytest_failure(self, tmp_path):
+        """Pytest 失败输出应反馈给 LLM，修复后重新执行。"""
+        failed_result = {
+            "test_cases": [{
+                "id": "TC-001",
+                "name": "failed assertion",
+                "priority": "P0",
+                "method": "GET",
+                "endpoint": "/health",
+                "expected_status": 200,
+                "test_code": "def test_health():\n    assert False, 'first run failed'",
+            }],
+            "summary": {"total": 1},
+        }
+        repaired_result = {
+            **failed_result,
+            "test_cases": [{
+                **failed_result["test_cases"][0],
+                "test_code": "def test_health():\n    assert True",
+            }],
+        }
+
+        class ExecutionRepairingLLM:
+            provider = "execution-repair-test"
+
+            def __init__(self):
+                self.responses = [failed_result, repaired_result]
+                self.prompts = []
+
+            def chat(self, system_prompt, user_prompt, temperature):
+                self.prompts.append(user_prompt)
+                return json.dumps(self.responses.pop(0), ensure_ascii=False)
+
+        llm = ExecutionRepairingLLM()
+        generator = TestGenerator(llm)
+        generator.generate_and_save(
+            api_doc="GET /health",
+            output_dir=str(tmp_path),
+            base_url="http://127.0.0.1:1",
+            execute_validation=True,
+            max_repair_attempts=1,
+            execution_timeout=10,
+        )
+
+        assert len(llm.prompts) == 2
+        assert "1 failed" in llm.prompts[1]
+        report_file = next(tmp_path.glob("validation_report_*.json"))
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert report["history"][0]["execution"]["returncode"] == 1
+        assert report["history"][1]["execution"]["returncode"] == 0
+        assert report["repair_attempts_used"] == 1
+
+    def test_failed_validation_saves_report(self, tmp_path):
+        """修复次数耗尽时不输出危险代码，但必须保存失败报告。"""
+        broken_result = {
+            "test_cases": [{
+                "id": "TC-001",
+                "name": "unsafe",
+                "priority": "P0",
+                "method": "GET",
+                "endpoint": "/health",
+                "expected_status": 200,
+                "test_code": "import os\ndef test_unsafe(): os.system('whoami')",
+            }],
+            "summary": {"total": 1},
+        }
+
+        class BrokenLLM:
+            provider = "broken-test"
+
+            def chat(self, system_prompt, user_prompt, temperature):
+                return json.dumps(broken_result, ensure_ascii=False)
+
+        with pytest.raises(GeneratedTestValidationError):
+            TestGenerator(BrokenLLM()).generate_and_save(
+                api_doc="GET /health",
+                output_dir=str(tmp_path),
+                max_repair_attempts=0,
+            )
+
+        failed_reports = list(tmp_path.glob("validation_report_failed_*.json"))
+        assert len(failed_reports) == 1
+        report = json.loads(failed_reports[0].read_text(encoding="utf-8"))
+        assert report["passed"] is False
+        assert report["history"][0]["static_validation"]["passed"] is False
+        assert not list(tmp_path.glob("test_generated_*.py"))
+
+
+# ============================================================
+#  Generated Code Validator 测试
+# ============================================================
+
+class TestGeneratedCodeValidator:
+    """AST/语法检查及受限子进程执行。"""
+
+    def test_rejects_syntax_error(self):
+        result = {
+            "test_cases": [{"id": "TC-001", "test_code": "def test_x(: pass"}]
+        }
+
+        validation = GeneratedTestValidator.validate_test_cases(result)
+
+        assert validation["passed"] is False
+        assert validation["issues"][0]["stage"] == "syntax"
+
+    @pytest.mark.parametrize("test_code", [
+        "import os\ndef test_x(): os.system('whoami')",
+        "def test_x():\n    open('secret.txt').read()",
+        "def test_x():\n    eval('1 + 1')",
+        "def test_x(api):\n    getattr(api, 'session')",
+        "import requests\ndef test_x(): requests.get('https://example.com')",
+    ])
+    def test_rejects_high_risk_operations(self, test_code):
+        result = {"test_cases": [{"id": "TC-001", "test_code": test_code}]}
+
+        validation = GeneratedTestValidator.validate_test_cases(result)
+
+        assert validation["passed"] is False
+        assert any(issue["stage"] == "ast_safety" for issue in validation["issues"])
+
+    def test_executes_valid_pytest_in_isolated_process(self):
+        execution = GeneratedTestValidator.execute_pytest(
+            pytest_code="def test_generated():\n    assert 2 + 2 == 4\n",
+            conftest_code="",
+            timeout_seconds=10,
+        )
+
+        assert execution["passed"] is True
+        assert execution["returncode"] == 0
+        assert "1 passed" in execution["stdout"]
+        assert "isolated_process" in execution["isolation"]
+
+    def test_isolated_execution_enforces_timeout(self):
+        execution = GeneratedTestValidator.execute_pytest(
+            pytest_code=(
+                "import time\n"
+                "def test_slow():\n"
+                "    time.sleep(5)\n"
+            ),
+            conftest_code="",
+            timeout_seconds=0.2,
+        )
+
+        assert execution["passed"] is False
+        assert execution["timed_out"] is True
+        assert "超过" in execution["message"]
 
 
 # ============================================================
@@ -185,6 +441,47 @@ class TestTestDataGenerator:
             output_dir=str(tmp_path)
         )
         assert filepath.endswith(".json")
+
+    def test_display_does_not_remove_scenario(self):
+        """终端展示不能修改随后需要保存的测试数据。"""
+        result = {
+            "test_data_sets": {},
+            "data_combinations": [
+                {"scenario": "happy_path", "name": "张三"},
+                {"scenario": "invalid_email", "email": "bad"},
+            ],
+        }
+        original = deepcopy(result)
+
+        TestDataGenerator._display_data_sets(result)
+
+        assert result == original
+        assert result["data_combinations"][0]["scenario"] == "happy_path"
+
+
+# ============================================================
+#  Windows 输出编码测试
+# ============================================================
+
+class TestWindowsEncoding:
+    """UTF-8 输出配置在受限或不可重配流上也应安全。"""
+
+    def test_configure_utf8_output_reconfigures_both_streams(self, monkeypatch):
+        calls = []
+
+        class FakeStream:
+            def reconfigure(self, **kwargs):
+                calls.append(kwargs)
+
+        monkeypatch.setattr("main.sys.stdout", FakeStream())
+        monkeypatch.setattr("main.sys.stderr", FakeStream())
+
+        configure_utf8_output()
+
+        assert calls == [
+            {"encoding": "utf-8", "errors": "replace"},
+            {"encoding": "utf-8", "errors": "replace"},
+        ]
 
 
 # ============================================================

@@ -34,6 +34,7 @@ class TestCasesSummary(BaseModel):
 
 class TestCasesResult(BaseModel):
     """测试用例生成完整结果"""
+    __test__ = False
     test_cases: List[TestCase] = Field(..., description="测试用例列表")
     summary: TestCasesSummary = Field(..., description="摘要统计")
 
@@ -57,6 +58,7 @@ class DataCombination(BaseModel):
 
 class TestDataResult(BaseModel):
     """测试数据生成完整结果"""
+    __test__ = False
     test_data_sets: Dict[str, FieldData] = Field(..., description="各字段测试数据")
     data_combinations: List[DataCombination] = Field(default_factory=list, description="数据组合")
 

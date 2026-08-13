@@ -5,7 +5,6 @@
 
 import json
 import os
-import re
 from datetime import datetime
 from typing import Optional
 from rich.console import Console
@@ -13,6 +12,7 @@ from rich.panel import Panel
 
 from core.llm_client import LLMClient
 from core.schemas import DefectAnalysisResult
+from core.structured_output import StructuredOutputParser
 from prompts.defect_prompt import SYSTEM_PROMPT, build_defect_prompt
 
 console = Console()
@@ -46,15 +46,23 @@ class DefectAnalyzer:
 
         # 调用 LLM
         console.print(f"[2/3] Calling {self.llm.provider} LLM...")
-        raw_response = self.llm.chat(
-            system_prompt=SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-            temperature=0.2  # 更低温度，保证分析准确性
-        )
+        if hasattr(self.llm, "chat_json"):
+            result = self.llm.chat_json(
+                system_prompt=SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                temperature=0.2,
+                validator=self._validate_parsed_result,
+                repair_attempts=1,
+            )
+        else:
+            raw_response = self.llm.chat(
+                system_prompt=SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                temperature=0.2,
+            )
+            result = self._parse_response(raw_response)
 
-        # 解析结果
-        console.print("[3/3] Parsing response...")
-        result = self._parse_response(raw_response)
+        console.print("[3/3] Structured output validated...")
 
         # 展示分析结果
         self._display_analysis(result)
@@ -97,16 +105,12 @@ class DefectAnalyzer:
     @staticmethod
     def _parse_response(raw_response: str) -> dict:
         """解析 LLM 返回的 JSON，并通过 Pydantic 校验结构"""
-        try:
-            raw_dict = json.loads(raw_response)
-        except json.JSONDecodeError:
-            json_match = re.search(r'\{[\s\S]*\}', raw_response)
-            if json_match:
-                raw_dict = json.loads(json_match.group())
-            else:
-                raise ValueError(f"Failed to parse response:\n{raw_response[:500]}")
+        return DefectAnalyzer._validate_parsed_result(
+            StructuredOutputParser.parse(raw_response)
+        )
 
-        # Pydantic 校验
+    @staticmethod
+    def _validate_parsed_result(raw_dict: dict) -> dict:
         validated = DefectAnalysisResult.model_validate(raw_dict)
         return validated.model_dump()
 
